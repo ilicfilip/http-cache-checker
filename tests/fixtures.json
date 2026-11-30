@@ -1,0 +1,354 @@
+{
+  "_about": "Shared cases for both engines (tests/run.php and tests/run.mjs). headers are raw response headers; cdn_retry simulates the second request's CDN status. expect/forbid are issue codes; levels pins a code's severity.",
+  "rules": [
+    {
+      "name": "HTML with no Cache-Control or Expires",
+      "type": "html",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "content-type": "text/html"
+      },
+      "expect": [
+        "missing_cache_control"
+      ],
+      "levels": {
+        "missing_cache_control": "warning"
+      }
+    },
+    {
+      "name": "Expires only",
+      "type": "html",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "expires": "Mon, 30 Nov 2026 20:00:00 GMT"
+      },
+      "expect": [
+        "expires_only"
+      ],
+      "forbid": [
+        "missing_cache_control"
+      ]
+    },
+    {
+      "name": "private with s-maxage",
+      "type": "html",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "s-maxage=86400, max-age=600, private",
+        "etag": "\"a\""
+      },
+      "expect": [
+        "private_with_s_maxage"
+      ]
+    },
+    {
+      "name": "Guide HTML profile A is clean",
+      "type": "html",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=60, s-maxage=300, stale-while-revalidate=60, stale-if-error=600",
+        "etag": "\"a\""
+      },
+      "expect": [],
+      "forbid_any": true
+    },
+    {
+      "name": "Set-Cookie on shared-cacheable response",
+      "type": "html",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=60, s-maxage=300",
+        "set-cookie": "sid=1; Path=/",
+        "etag": "\"a\""
+      },
+      "expect": [
+        "set_cookie_cacheable"
+      ]
+    },
+    {
+      "name": "Set-Cookie on private response is fine",
+      "type": "html",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "private, no-cache",
+        "set-cookie": "sid=1; Path=/",
+        "etag": "\"a\""
+      },
+      "forbid": [
+        "set_cookie_cacheable"
+      ]
+    },
+    {
+      "name": "Missing Date",
+      "type": "html",
+      "headers": {
+        "cache-control": "public, max-age=60",
+        "etag": "\"a\""
+      },
+      "expect": [
+        "missing_date"
+      ],
+      "levels": {
+        "missing_date": "info"
+      }
+    },
+    {
+      "name": "no-store on HTML (BFCache)",
+      "type": "html",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "private, no-store"
+      },
+      "expect": [
+        "no_store_html"
+      ]
+    },
+    {
+      "name": "immutable on HTML",
+      "type": "html",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=60, immutable",
+        "etag": "\"a\""
+      },
+      "expect": [
+        "immutable_html"
+      ]
+    },
+    {
+      "name": "Same-origin font without CORS is fine",
+      "type": "font",
+      "context": {
+        "is_external": false
+      },
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"a\""
+      },
+      "forbid": [
+        "missing_cors_font"
+      ]
+    },
+    {
+      "name": "Cross-origin font without CORS",
+      "type": "font",
+      "context": {
+        "is_external": true
+      },
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"a\""
+      },
+      "expect": [
+        "missing_cors_font"
+      ]
+    },
+    {
+      "name": "Single CDN MISS is not flagged",
+      "type": "css",
+      "fingerprinted": true,
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=31536000, immutable",
+        "cf-cache-status": "MISS"
+      },
+      "forbid": [
+        "cdn_not_caching"
+      ]
+    },
+    {
+      "name": "MISS then HIT is not flagged",
+      "type": "css",
+      "fingerprinted": true,
+      "cdn_retry": "HIT",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=31536000, immutable",
+        "cf-cache-status": "MISS"
+      },
+      "forbid": [
+        "cdn_not_caching"
+      ]
+    },
+    {
+      "name": "MISS twice is flagged",
+      "type": "css",
+      "fingerprinted": true,
+      "cdn_retry": "MISS",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=31536000, immutable",
+        "cf-cache-status": "MISS"
+      },
+      "expect": [
+        "cdn_not_caching"
+      ]
+    },
+    {
+      "name": "Unversioned CSS with max-age=0 is info only",
+      "type": "css",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=0, must-revalidate",
+        "etag": "\"a\""
+      },
+      "expect": [
+        "short_max_age"
+      ],
+      "levels": {
+        "short_max_age": "info"
+      }
+    },
+    {
+      "name": "Fingerprinted JS without immutable",
+      "type": "js",
+      "fingerprinted": true,
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=31536000"
+      },
+      "expect": [
+        "missing_immutable"
+      ]
+    },
+    {
+      "name": "Guide static recipe is clean",
+      "type": "js",
+      "fingerprinted": true,
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=31536000, immutable"
+      },
+      "expect": [],
+      "forbid_any": true
+    },
+    {
+      "name": "Image short max-age reported once",
+      "type": "image",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=60",
+        "etag": "\"a\""
+      },
+      "expect": [
+        "short_max_age_image"
+      ],
+      "forbid": [
+        "short_max_age",
+        "missing_validators"
+      ]
+    },
+    {
+      "name": "Vary: *",
+      "type": "html",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=60",
+        "vary": "*",
+        "etag": "\"a\""
+      },
+      "expect": [
+        "vary_wildcard"
+      ]
+    },
+    {
+      "name": "Cloudflare edge cookie only is not flagged",
+      "type": "css",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, max-age=31536000, immutable",
+        "set-cookie": "__cf_bm=abc; HttpOnly; Secure; Path=/; Expires=Mon, 30 Nov 2026 19:32:46 GMT"
+      },
+      "fingerprinted": true,
+      "forbid": [
+        "set_cookie_cacheable"
+      ]
+    },
+    {
+      "name": "Origin cookie next to edge cookie is flagged",
+      "type": "html",
+      "headers": {
+        "date": "Mon, 30 Nov 2026 19:00:00 GMT",
+        "cache-control": "public, s-maxage=300",
+        "etag": "\"a\"",
+        "set-cookie": "__cf_bm=abc; Path=/; Expires=Mon, 30 Nov 2026 19:32:46 GMT, wordpress_test_cookie=WP; Path=/"
+      },
+      "expect": [
+        "set_cookie_cacheable"
+      ]
+    }
+  ],
+  "fingerprint": [
+    {
+      "url": "https://example.com/_astro/about.B1Y0NK_Y.css",
+      "expect": true
+    },
+    {
+      "url": "https://example.com/_astro/HomeMap.astro_astro_type_script_index_0_lang.t8unKwKk.js",
+      "expect": true
+    },
+    {
+      "url": "https://example.com/assets/index-Dk3rgT_a.js",
+      "expect": true
+    },
+    {
+      "url": "https://example.com/assets/index-DiwrgTda.js",
+      "expect": false,
+      "note": "real Vite hash without digits; accepted false negative (digit required)"
+    },
+    {
+      "url": "https://example.com/app.9f2d1.js",
+      "expect": true
+    },
+    {
+      "url": "https://example.com/static/js/main.8c3a1f2e.chunk.js",
+      "expect": true
+    },
+    {
+      "url": "https://example.com/_astro/photo.Bx7_kd3P.webp",
+      "expect": true
+    },
+    {
+      "url": "https://example.com/wp-includes/js/jquery/jquery.min.js?ver=3.7.1",
+      "expect": false
+    },
+    {
+      "url": "https://example.com/style.css?ver=1bf28ded04f9f188bdcb",
+      "expect": false
+    },
+    {
+      "url": "https://example.com/fonts/vt323-latin.woff2",
+      "expect": false
+    },
+    {
+      "url": "https://example.com/js/bootstrap-bundle.js",
+      "expect": false
+    },
+    {
+      "url": "https://example.com/img/Gutenberg-Logo.png",
+      "expect": false
+    },
+    {
+      "url": "https://example.com/wp-includes/css/dist/block-library/style.min.css",
+      "expect": false
+    },
+    {
+      "url": "https://example.com/fonts/inter/Inter-SemiBold.woff2",
+      "expect": false
+    },
+    {
+      "url": "https://example.com/fonts/SLXYc1bJ7HE5YDoGPuzj_dh8uc7wUy8ZQQyX2Iw-ZEzehiB9Q1U.woff2",
+      "expect": true
+    },
+    {
+      "url": "https://s.w.org/style/fonts/EBGaramond-latin.woff2",
+      "expect": false
+    },
+    {
+      "url": "https://example.com/fonts/IBMPlexSans-Regular.woff2",
+      "expect": false
+    }
+  ]
+}

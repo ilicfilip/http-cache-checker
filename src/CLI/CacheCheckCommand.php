@@ -104,8 +104,11 @@ class CacheCheckCommand {
 		$timeout    = (int) ( $assoc_args['timeout'] ?? 30 );
 		$min_level  = $assoc_args['level'] ?? 'info';
 
-		WP_CLI::log( sprintf( 'Analyzing: %s', $url ) );
-		WP_CLI::log( '' );
+		// Status lines only for human formats, so --format=json prints valid JSON.
+		if ( $format !== 'json' ) {
+			WP_CLI::log( sprintf( 'Analyzing: %s', $url ) );
+			WP_CLI::log( '' );
+		}
 
 		// Run analysis.
 		$checker = new CacheChecker(
@@ -130,7 +133,7 @@ class CacheCheckCommand {
 		// Output based on format.
 		switch ( $format ) {
 			case 'json':
-				WP_CLI::log( $report->to_json() );
+				WP_CLI::line( $report->to_json() );
 				break;
 
 			case 'table':
@@ -143,8 +146,10 @@ class CacheCheckCommand {
 				break;
 		}
 
-		WP_CLI::log( '' );
-		WP_CLI::log( sprintf( 'Completed in %s seconds.', $elapsed ) );
+		if ( $format !== 'json' ) {
+			WP_CLI::log( '' );
+			WP_CLI::log( sprintf( 'Completed in %s seconds.', $elapsed ) );
+		}
 
 		// Exit code based on issues.
 		$summary = $result['summary'];

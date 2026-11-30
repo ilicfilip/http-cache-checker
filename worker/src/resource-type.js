@@ -12,9 +12,10 @@ export const ResourceType = {
 	OTHER: 'other',
 
 	/**
-	 * Check if resource type is a static asset.
+	 * Check if resource type is a static asset (JS, CSS, fonts; same as ResourceType::STATIC_TYPES in PHP).
+	 * Images have their own rules (guide: "Images & media").
 	 */
 	isStatic(type) {
-		return [this.JS, this.CSS, this.FONT, this.IMAGE].includes(type);
+		return [this.JS, this.CSS, this.FONT].includes(type);
 	},
 };

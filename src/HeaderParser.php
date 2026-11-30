@@ -60,6 +60,9 @@ class HeaderParser {
 			'cdn'             => $this->detect_cdn( $normalized ),
 			'cors'            => $this->parse_cors( $normalized ),
 			'content_type'    => $normalized['content-type'] ?? null,
+			'set_cookie'      => isset( $normalized['set-cookie'] ),
+			'set_cookie_names' => $this->cookie_names( $headers ),
+			'date'            => $normalized['date'] ?? null,
 			'raw'             => $normalized,
 		];
 	}
@@ -250,6 +253,29 @@ class HeaderParser {
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Names of all cookies set by the response (every Set-Cookie header, not just the first).
+	 *
+	 * @param array $headers Raw headers (any key case; values may be arrays).
+	 *
+	 * @return string[] Cookie names.
+	 */
+	private function cookie_names( array $headers ): array {
+		$names = [];
+		foreach ( $headers as $key => $value ) {
+			if ( strtolower( (string) $key ) !== 'set-cookie' ) {
+				continue;
+			}
+			foreach ( (array) $value as $cookie ) {
+				// A combined header joins cookies with ", "; Expires dates contain ", " but no "=" right after.
+				if ( preg_match_all( '/(?:^|,\s*)([^=;,\s]+)=/', (string) $cookie, $m ) ) {
+					$names = array_merge( $names, $m[1] );
+				}
+			}
+		}
+		return array_values( array_unique( $names ) );
 	}
 
 	/**

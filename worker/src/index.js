@@ -7,7 +7,7 @@
 
 import { HeaderParser } from './header-parser.js';
 import { AssetExtractor } from './asset-extractor.js';
-import { RuleEngine } from './rule-engine.js';
+import { RuleEngine, isUncachedStatus } from './rule-engine.js';
 import { ResourceType } from './resource-type.js';
 
 export default {
@@ -364,7 +364,24 @@ async function analyzeAsset(asset, headerParser, ruleEngine) {
 		const headers = Object.fromEntries(response.headers.entries());
 		const parsedHeaders = headerParser.parse(headers);
 
-		const issues = ruleEngine.analyze(parsedHeaders, asset.type, asset.url, asset.fingerprinted);
+		// A single MISS is normal on a cold edge: ask once more and record what the CDN says then.
+		const firstStatus = String(parsedHeaders.cdn.cache_status || '').toUpperCase();
+		if (ResourceType.isStatic(asset.type) && isUncachedStatus(firstStatus)) {
+			try {
+				const retry = await fetch(asset.url, {
+					method: 'HEAD',
+					headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en-US,en;q=0.5' },
+				});
+				const retryParsed = headerParser.parse(Object.fromEntries(retry.headers.entries()));
+				parsedHeaders.cdn.cache_status_retry = retryParsed.cdn.cache_status;
+			} catch (e) {
+				// Leave it unflagged if the retry fails.
+			}
+		}
+
+		const issues = ruleEngine.analyze(parsedHeaders, asset.type, asset.url, asset.fingerprinted, {
+			is_external: asset.is_external,
+		});
 
 		return {
 			url: asset.url,

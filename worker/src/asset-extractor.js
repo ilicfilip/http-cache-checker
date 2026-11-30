@@ -5,15 +5,47 @@
 import { ResourceType } from './resource-type.js';
 
 /**
- * Fingerprint detection regex patterns.
+ * File extensions that can carry a content hash.
  */
-const FINGERPRINT_PATTERNS = [
-	/[.\-_][a-f0-9]{8,32}\.(js|css|woff2?|ttf|eot|otf|png|jpe?g|gif|svg|webp|avif)$/i,
-	/[.\-_]v?\d+\.\d+\.\d+[.\-_]?\.(js|css)$/i,
-	/\.(chunk|bundle)\.[a-f0-9]+\.(js|css)$/i,
-	/[?&]v(er)?=[a-f0-9]{6,}$/i,
-	/[?&]ver=\d+\.\d+/i,
-];
+const FINGERPRINT_EXTENSIONS = /\.(m?js|css|woff2?|ttf|otf|eot|png|jpe?g|gif|svg|webp|avif)$/i;
+
+/**
+ * Whether a URL is fingerprinted. Guide ("Static assets"): a fingerprint is a content hash in the
+ * filename (app.9f2d1.js). Query-string versions (?ver=, ?v=) don't count: the guide treats them only
+ * as cache-key variants. Same logic as AssetExtractor::is_fingerprinted() in PHP.
+ */
+export function isFingerprinted(url) {
+	let path;
+	try {
+		path = new URL(url).pathname;
+	} catch (e) {
+		path = String(url).split(/[?#]/)[0];
+	}
+	const name = path.split('/').pop() || '';
+	if (!FINGERPRINT_EXTENSIONS.test(name)) {
+		return false;
+	}
+	const stem = name.replace(/\.[^.]+$/, '');
+	// Last two segments: app.HASH.js, main.min.HASH.css, app.HASH.min.js.
+	return stem.split(/[.\-]/).slice(-2).some(looksLikeHash);
+}
+
+/**
+ * Build hash: hex with letters and digits (webpack, esbuild) or base64url-ish (Vite, Astro).
+ */
+function looksLikeHash(segment) {
+	const len = segment.length;
+	if (/^[a-f0-9]+$/i.test(segment)) {
+		return len >= 5 && len <= 64 && /\d/.test(segment) && /[a-f]/i.test(segment);
+	}
+	if (len < 8 || len > 32 || !/^[A-Za-z0-9_]+$/.test(segment)) {
+		return false;
+	}
+	// Needs a digit and a letter: names like SemiBold, EBGaramond or IBMPlexSans look hash-like too.
+	// This misses digit-free Vite hashes (about 1 in 4, e.g. DiwrgTda); a missed fingerprint only
+	// makes the checks more lenient, a false one would produce wrong warnings.
+	return /\d/.test(segment) && /[A-Za-z]/.test(segment);
+}
 
 /**
  * Image extensions to detect.
@@ -241,11 +273,6 @@ export class AssetExtractor {
 	 * Check if URL appears to be fingerprinted.
 	 */
 	isFingerprinted(url) {
-		for (const pattern of FINGERPRINT_PATTERNS) {
-			if (pattern.test(url)) {
-				return true;
-			}
-		}
-		return false;
+		return isFingerprinted(url);
 	}
 }

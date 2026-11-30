@@ -10,11 +10,21 @@ const LEVEL_INFO = 'info';
 
 const MIN_STATIC_MAX_AGE = 3600; // 1 hour.
 
+// Cookies CDNs set at their edge, outside the origin's control (Cloudflare). Same list as RuleEngine::CDN_EDGE_COOKIES.
+export const CDN_EDGE_COOKIES = ['__cf_bm', '_cfuvid', '__cflb', 'cf_clearance', '__cfruid', '__cfwaitingroom'];
+
+/**
+ * Whether a CDN cache status means the response was not served from the CDN cache.
+ */
+export function isUncachedStatus(status) {
+	return status !== '' && /\b(MISS|BYPASS|DYNAMIC|PASS)\b/.test(status);
+}
+
 export class RuleEngine {
 	/**
 	 * Analyze headers for a resource and return issues.
 	 */
-	analyze(headers, resourceType, url, fingerprinted = false) {
+	analyze(headers, resourceType, url, fingerprinted = false, context = {}) {
 		let issues = [];
 
 		// Common issues.
@@ -42,7 +52,7 @@ export class RuleEngine {
 
 		// Font issues.
 		if (resourceType === ResourceType.FONT) {
-			issues.push(...this.checkFontIssues(headers));
+			issues.push(...this.checkFontIssues(headers, Boolean(context.is_external)));
 		}
 
 		// CDN issues.
@@ -59,6 +69,70 @@ export class RuleEngine {
 	checkCommonIssues(headers) {
 		const issues = [];
 		const cc = headers.cache_control;
+
+		// No Cache-Control at all: caches fall back to heuristics (guide: "Freshness lifetime",
+		// "Clock skew and heuristic surprises": "Explicit freshness directives are always safer").
+		if (cc.raw === '') {
+			if (headers.expires === null) {
+				issues.push(
+					this.createIssue(
+						'missing_cache_control',
+						'No Cache-Control or Expires header',
+						'Browsers and CDNs will guess how long to cache this (heuristic freshness). Set an explicit Cache-Control.',
+						LEVEL_WARNING
+					)
+				);
+			} else {
+				issues.push(
+					this.createIssue(
+						'expires_only',
+						'Only the legacy Expires header sets freshness',
+						'Expires is the older way to set freshness and is ignored when Cache-Control max-age is present. Prefer Cache-Control.',
+						LEVEL_INFO
+					)
+				);
+			}
+		}
+
+		// private forbids shared caches, so s-maxage (shared caches only) can never apply.
+		if (cc.private && cc.s_maxage !== null) {
+			issues.push(
+				this.createIssue(
+					'private_with_s_maxage',
+					'private together with s-maxage',
+					'private means only the browser may store this; s-maxage applies only to shared caches (CDNs), so it has no effect. Drop one: public + s-maxage to cache at the CDN, or private alone for personal responses.',
+					LEVEL_WARNING
+				)
+			);
+		}
+
+		// Set-Cookie on a response shared caches may store (HTTP spec; not covered by the guide).
+		// Cookies a CDN adds at its own edge (Cloudflare bot management, load balancing) aren't the origin's doing.
+		const sharedCacheable = (cc.public || cc.s_maxage !== null) && !cc.private && !cc.no_store;
+		const originCookies = (headers.set_cookie_names || []).filter((n) => !CDN_EDGE_COOKIES.includes(n));
+		if (headers.set_cookie && originCookies.length && sharedCacheable) {
+			issues.push(
+				this.createIssue(
+					'set_cookie_cacheable',
+					'Set-Cookie on a response CDNs may cache',
+					'A shared cache could store this response with its cookie and hand it to other visitors, or bypass caching altogether. Drop the cookie on cacheable responses or mark them private.',
+					LEVEL_WARNING,
+					'spec'
+				)
+			);
+		}
+
+		// Guide ("The Date header"): "Every response should carry a Date header".
+		if (!headers.date) {
+			issues.push(
+				this.createIssue(
+					'missing_date',
+					'Missing Date header',
+					'Caches use Date to calculate age and freshness; every response should carry one.',
+					LEVEL_INFO
+				)
+			);
+		}
 
 		// Conflicting directives.
 		if (cc.no_store && cc.max_age !== null && cc.max_age > 0) {
@@ -192,9 +266,9 @@ export class RuleEngine {
 				issues.push(
 					this.createIssue(
 						'short_max_age',
-						'Short max-age on static asset',
-						`Static assets should have at least 1 hour caching. Current: ${cc.max_age} seconds.`,
-						LEVEL_WARNING
+						'Short max-age on unversioned static asset',
+						`Every visit revalidates this file (max-age ${cc.max_age}). Fingerprint the filename and cache it for a year with immutable, or allow a longer max-age.`,
+						LEVEL_INFO
 					)
 				);
 			}
@@ -258,6 +332,18 @@ export class RuleEngine {
 					)
 				);
 			}
+		}
+
+		// Guide ("BFCache"): avoid no-store on documents.
+		if (cc.no_store) {
+			issues.push(
+				this.createIssue(
+					'no_store_html',
+					'no-store on an HTML document',
+					'no-store keeps the page out of the back/forward cache. For personal pages, private, no-cache with an ETag is usually enough; keep no-store for truly sensitive data.',
+					LEVEL_INFO
+				)
+			);
 		}
 
 		// immutable on HTML (bad practice).
@@ -358,17 +444,19 @@ export class RuleEngine {
 	/**
 	 * Check issues specific to font files.
 	 */
-	checkFontIssues(headers) {
+	checkFontIssues(headers, isExternal) {
 		const issues = [];
 
-		// Fonts need CORS headers.
-		if (!headers.cors || !headers.cors.has_cors) {
+		// Browsers fetch fonts in CORS mode, so a font from another host needs Access-Control-Allow-Origin.
+		// Same-host fonts don't (HTTP/Fetch spec; not covered by the guide).
+		if (isExternal && (!headers.cors || !headers.cors.has_cors)) {
 			issues.push(
 				this.createIssue(
 					'missing_cors_font',
-					'Missing CORS header on font',
-					'Fonts need Access-Control-Allow-Origin header for preload to work correctly.',
-					LEVEL_WARNING
+					'Missing CORS header on cross-origin font',
+					'This font is served from another host; without Access-Control-Allow-Origin the browser will refuse to use it.',
+					LEVEL_WARNING,
+					'spec'
 				)
 			);
 		}
@@ -397,19 +485,19 @@ export class RuleEngine {
 			}
 		}
 
-		// Check CDN cache status.
-		const cacheStatus = (headers.cdn.cache_status || '').toUpperCase();
-		if (['BYPASS', 'DYNAMIC', 'MISS'].includes(cacheStatus)) {
-			if (ResourceType.isStatic(resourceType)) {
-				issues.push(
-					this.createIssue(
-						'cdn_not_caching',
-						`CDN reports ${cacheStatus} for static asset`,
-						'Static assets should be cached at the CDN level.',
-						LEVEL_WARNING
-					)
-				);
-			}
+		// One MISS is normal (cold edge). Guide ("Observability helpers"): "a steady stream of MISS or
+		// DYNAMIC" means the CDN isn't following your headers. The checker re-requests a static asset
+		// once when the first status isn't a hit and stores it in cdn.cache_status_retry.
+		const retryStatus = String(headers.cdn.cache_status_retry || '').toUpperCase();
+		if (ResourceType.isStatic(resourceType) && isUncachedStatus(retryStatus)) {
+			issues.push(
+				this.createIssue(
+					'cdn_not_caching',
+					`CDN reports ${retryStatus} twice in a row for a static asset`,
+					'The CDN is not storing this file. Check its cache rules, cookies on the request, or the response headers.',
+					LEVEL_WARNING
+				)
+			);
 		}
 
 		return issues;
@@ -418,12 +506,13 @@ export class RuleEngine {
 	/**
 	 * Create an issue object.
 	 */
-	createIssue(code, title, description, level) {
+	createIssue(code, title, description, level, source = 'guide') {
 		return {
 			code: code,
 			title: title,
 			description: description,
 			level: level,
+			source: source, // 'guide' (Jono Alderson's HTTP caching guide) or 'spec' (beyond the guide)
 		};
 	}
 }

@@ -35,6 +35,10 @@ export class HeaderParser {
 			cdn: this.detectCdn(normalized),
 			cors: this.parseCors(normalized),
 			content_type: normalized['content-type'] || null,
+			set_cookie: 'set-cookie' in normalized,
+			// A combined header joins cookies with ", "; Expires dates contain ", " but no "=" right after.
+			set_cookie_names: [...new Set([...String(normalized['set-cookie'] || '').matchAll(/(?:^|,\s*)([^=;,\s]+)=/g)].map((m) => m[1]))],
+			date: normalized['date'] || null,
 			raw: normalized,
 		};
 	}

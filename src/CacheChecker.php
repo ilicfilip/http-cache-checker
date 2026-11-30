@@ -279,11 +279,22 @@ class CacheChecker {
 		$status_code    = wp_remote_retrieve_response_code( $response );
 		$parsed_headers = $this->header_parser->parse( $headers );
 
+		// A single MISS is normal on a cold edge: ask once more and record what the CDN says then.
+		$first_status = strtoupper( (string) ( $parsed_headers['cdn']['cache_status'] ?? '' ) );
+		if ( ResourceType::is_static( $asset['type'] ) && RuleEngine::is_uncached_status( $first_status ) ) {
+			$retry = $this->fetch_url( $asset['url'], 'HEAD' );
+			if ( ! is_wp_error( $retry ) ) {
+				$retry_parsed = $this->header_parser->parse( wp_remote_retrieve_headers( $retry ) );
+				$parsed_headers['cdn']['cache_status_retry'] = $retry_parsed['cdn']['cache_status'];
+			}
+		}
+
 		$issues = $this->rule_engine->analyze(
 			$parsed_headers,
 			$asset['type'],
 			$asset['url'],
-			$asset['fingerprinted']
+			$asset['fingerprinted'],
+			[ 'is_external' => $asset['is_external'] ]
 		);
 
 		return [
