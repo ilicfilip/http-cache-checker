@@ -31,6 +31,11 @@ class RuleEngine {
 	];
 
 	/**
+	 * Cookies CDNs set at their edge, outside the origin's control (Cloudflare).
+	 */
+	public const CDN_EDGE_COOKIES = [ '__cf_bm', '_cfuvid', '__cflb', 'cf_clearance', '__cfruid', '__cfwaitingroom' ];
+
+	/**
 	 * Minimum acceptable max-age for static assets (1 hour).
 	 */
 	private const MIN_STATIC_MAX_AGE = 3600;
@@ -42,10 +47,11 @@ class RuleEngine {
 	 * @param string $resource_type Resource type constant.
 	 * @param string $url           Resource URL.
 	 * @param bool   $fingerprinted Whether the resource appears fingerprinted.
+	 * @param array  $context       Extra facts: 'is_external' (bool, asset on another host than the page).
 	 *
 	 * @return array List of issues found.
 	 */
-	public function analyze( array $headers, string $resource_type, string $url, bool $fingerprinted = false ): array {
+	public function analyze( array $headers, string $resource_type, string $url, bool $fingerprinted = false, array $context = [] ): array {
 		$issues = [];
 
 		// Run checks based on resource type.
@@ -71,7 +77,7 @@ class RuleEngine {
 		}
 
 		if ( $resource_type === ResourceType::FONT ) {
-			$issues = array_merge( $issues, $this->check_font_issues( $headers ) );
+			$issues = array_merge( $issues, $this->check_font_issues( $headers, ! empty( $context['is_external'] ) ) );
 		}
 
 		// Check CDN-specific issues.
@@ -92,6 +98,61 @@ class RuleEngine {
 	private function check_common_issues( array $headers ): array {
 		$issues = [];
 		$cc     = $headers['cache_control'];
+
+		// No Cache-Control at all: caches fall back to heuristics (guide: "Freshness lifetime",
+		// "Clock skew and heuristic surprises": "Explicit freshness directives are always safer").
+		if ( $cc['raw'] === '' ) {
+			if ( $headers['expires'] === null ) {
+				$issues[] = $this->create_issue(
+					'missing_cache_control',
+					'No Cache-Control or Expires header',
+					'Browsers and CDNs will guess how long to cache this (heuristic freshness). Set an explicit Cache-Control.',
+					self::LEVEL_WARNING
+				);
+			} else {
+				$issues[] = $this->create_issue(
+					'expires_only',
+					'Only the legacy Expires header sets freshness',
+					'Expires is the older way to set freshness and is ignored when Cache-Control max-age is present. Prefer Cache-Control.',
+					self::LEVEL_INFO
+				);
+			}
+		}
+
+		// private forbids shared caches, so s-maxage (shared caches only) can never apply
+		// (guide: definitions of private and s-maxage; the combination itself isn't discussed).
+		if ( $cc['private'] && $cc['s_maxage'] !== null ) {
+			$issues[] = $this->create_issue(
+				'private_with_s_maxage',
+				'private together with s-maxage',
+				'private means only the browser may store this; s-maxage applies only to shared caches (CDNs), so it has no effect. Drop one: public + s-maxage to cache at the CDN, or private alone for personal responses.',
+				self::LEVEL_WARNING
+			);
+		}
+
+		// Set-Cookie on a response shared caches may store (HTTP spec; not covered by the guide).
+		// Cookies a CDN adds at its own edge (Cloudflare bot management, load balancing) aren't the origin's doing.
+		$shared_cacheable = ( $cc['public'] || $cc['s_maxage'] !== null ) && ! $cc['private'] && ! $cc['no_store'];
+		$origin_cookies   = array_diff( $headers['set_cookie_names'] ?? [], self::CDN_EDGE_COOKIES );
+		if ( ! empty( $headers['set_cookie'] ) && $origin_cookies && $shared_cacheable ) {
+			$issues[] = $this->create_issue(
+				'set_cookie_cacheable',
+				'Set-Cookie on a response CDNs may cache',
+				'A shared cache could store this response with its cookie and hand it to other visitors, or bypass caching altogether. Drop the cookie on cacheable responses or mark them private.',
+				self::LEVEL_WARNING,
+				'spec'
+			);
+		}
+
+		// Guide ("The Date header"): "Every response should carry a Date header".
+		if ( empty( $headers['date'] ) ) {
+			$issues[] = $this->create_issue(
+				'missing_date',
+				'Missing Date header',
+				'Caches use Date to calculate age and freshness; every response should carry one.',
+				self::LEVEL_INFO
+			);
+		}
 
 		// Conflicting directives.
 		if ( $cc['no_store'] && $cc['max_age'] !== null && $cc['max_age'] > 0 ) {
@@ -213,12 +274,12 @@ class RuleEngine {
 			if ( $cc['max_age'] !== null && $cc['max_age'] < self::MIN_STATIC_MAX_AGE ) {
 				$issues[] = $this->create_issue(
 					'short_max_age',
-					'Short max-age on static asset',
+					'Short max-age on unversioned static asset',
 					sprintf(
-						'Static assets should have at least 1 hour caching. Current: %d seconds.',
+						'Every visit revalidates this file (max-age %d). Fingerprint the filename and cache it for a year with immutable, or allow a longer max-age.',
 						$cc['max_age']
 					),
-					self::LEVEL_WARNING
+					self::LEVEL_INFO
 				);
 			}
 
@@ -277,6 +338,16 @@ class RuleEngine {
 					self::LEVEL_WARNING
 				);
 			}
+		}
+
+		// Guide ("BFCache"): avoid no-store on documents.
+		if ( $cc['no_store'] ) {
+			$issues[] = $this->create_issue(
+				'no_store_html',
+				'no-store on an HTML document',
+				'no-store keeps the page out of the back/forward cache. For personal pages, private, no-cache with an ETag is usually enough; keep no-store for truly sensitive data.',
+				self::LEVEL_INFO
+			);
 		}
 
 		// Check for immutable on HTML (bad practice).
@@ -379,20 +450,23 @@ class RuleEngine {
 	/**
 	 * Check issues specific to font files.
 	 *
-	 * @param array $headers Parsed headers.
+	 * @param array $headers     Parsed headers.
+	 * @param bool  $is_external Whether the font is served from another host than the page.
 	 *
 	 * @return array Issues found.
 	 */
-	private function check_font_issues( array $headers ): array {
+	private function check_font_issues( array $headers, bool $is_external ): array {
 		$issues = [];
 
-		// Fonts need CORS headers for cross-origin loading (preload with crossorigin attribute).
-		if ( ! $headers['cors']['has_cors'] ) {
+		// Browsers fetch fonts in CORS mode, so a font from another host needs Access-Control-Allow-Origin.
+		// Same-host fonts don't (HTTP/Fetch spec; not covered by the guide).
+		if ( $is_external && ! $headers['cors']['has_cors'] ) {
 			$issues[] = $this->create_issue(
 				'missing_cors_font',
-				'Missing CORS header on font',
-				'Fonts need Access-Control-Allow-Origin header for preload to work correctly.',
-				self::LEVEL_WARNING
+				'Missing CORS header on cross-origin font',
+				'This font is served from another host; without Access-Control-Allow-Origin the browser will refuse to use it.',
+				self::LEVEL_WARNING,
+				'spec'
 			);
 		}
 
@@ -423,17 +497,17 @@ class RuleEngine {
 			}
 		}
 
-		// Check CDN cache status.
-		$cache_status = strtoupper( $headers['cdn']['cache_status'] ?? '' );
-		if ( in_array( $cache_status, [ 'BYPASS', 'DYNAMIC', 'MISS' ], true ) ) {
-			if ( ResourceType::is_static( $resource_type ) ) {
-				$issues[] = $this->create_issue(
-					'cdn_not_caching',
-					sprintf( 'CDN reports %s for static asset', $cache_status ),
-					'Static assets should be cached at the CDN level.',
-					self::LEVEL_WARNING
-				);
-			}
+		// One MISS is normal (cold edge). Guide ("Observability helpers"): "a steady stream of MISS or
+		// DYNAMIC" means the CDN isn't following your headers. The checker re-requests a static asset
+		// once when the first status isn't a hit and stores it in cdn.cache_status_retry.
+		$retry_status = strtoupper( (string) ( $headers['cdn']['cache_status_retry'] ?? '' ) );
+		if ( ResourceType::is_static( $resource_type ) && self::is_uncached_status( $retry_status ) ) {
+			$issues[] = $this->create_issue(
+				'cdn_not_caching',
+				sprintf( 'CDN reports %s twice in a row for a static asset', $retry_status ),
+				'The CDN is not storing this file. Check its cache rules, cookies on the request, or the response headers.',
+				self::LEVEL_WARNING
+			);
 		}
 
 		return $issues;
@@ -446,15 +520,31 @@ class RuleEngine {
 	 * @param string $title       Short issue title.
 	 * @param string $description Detailed description.
 	 * @param string $level       Severity level.
+	 * @param string $source      'guide' (Jono Alderson's HTTP caching guide) or 'spec' (HTTP/Fetch spec, beyond the guide).
 	 *
 	 * @return array Issue data.
 	 */
-	private function create_issue( string $code, string $title, string $description, string $level ): array {
+	private function create_issue( string $code, string $title, string $description, string $level, string $source = 'guide' ): array {
 		return [
 			'code'        => $code,
 			'title'       => $title,
 			'description' => $description,
 			'level'       => $level,
+			'source'      => $source,
 		];
+	}
+
+	/**
+	 * Whether a CDN cache status means the response was not served from the CDN cache.
+	 *
+	 * @param string $status Upper-cased status (cf-cache-status, x-cache, ...).
+	 *
+	 * @return bool
+	 */
+	public static function is_uncached_status( string $status ): bool {
+		if ( $status === '' ) {
+			return false;
+		}
+		return (bool) preg_match( '/\b(MISS|BYPASS|DYNAMIC|PASS)\b/', $status );
 	}
 }

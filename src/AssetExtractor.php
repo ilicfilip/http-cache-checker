@@ -13,12 +13,11 @@ namespace CacheChecker;
 class AssetExtractor {
 
 	/**
-	 * Regex pattern for fingerprinted assets.
-	 * Matches hashes like: app.9f2d1a3b.js, style-abc123.css, bundle.HASH.js
+	 * File extensions that can carry a content hash.
 	 *
 	 * @var string
 	 */
-	private const FINGERPRINT_PATTERN = '/[.\-_][a-f0-9]{6,32}\.(js|css|woff2?|ttf|eot)$/i';
+	private const FINGERPRINT_EXTENSIONS = '/\.(m?js|css|woff2?|ttf|otf|eot|png|jpe?g|gif|svg|webp|avif)$/i';
 
 	/**
 	 * Image file extensions.
@@ -303,7 +302,7 @@ class AssetExtractor {
 			'url'          => $url,
 			'type'         => $type,
 			'is_external'  => $this->is_external( $host, $base_host ),
-			'fingerprinted' => $this->is_fingerprinted( $url ),
+			'fingerprinted' => self::is_fingerprinted( $url ),
 		];
 	}
 
@@ -334,11 +333,46 @@ class AssetExtractor {
 	 *
 	 * @return bool Whether the URL appears fingerprinted.
 	 */
-	private function is_fingerprinted( string $url ): bool {
-		// Remove query string for pattern matching.
-		$path = wp_parse_url( $url, PHP_URL_PATH ) ?? '';
+	public static function is_fingerprinted( string $url ): bool {
+		// Guide ("Static assets"): a fingerprint is a content hash in the filename (app.9f2d1.js).
+		// Query-string versions (?ver=, ?v=) don't count: the guide treats them only as cache-key variants.
+		$path = (string) parse_url( $url, PHP_URL_PATH );
+		$name = basename( $path );
+		if ( ! preg_match( self::FINGERPRINT_EXTENSIONS, $name ) ) {
+			return false;
+		}
+		$stem     = preg_replace( '/\.[^.]+$/', '', $name );
+		$segments = preg_split( '/[.\-]/', $stem );
 
-		return (bool) preg_match( self::FINGERPRINT_PATTERN, $path );
+		// Look at the last two segments (app.HASH.js, main.min.HASH.css, app.HASH.min.js).
+		foreach ( array_slice( $segments, -2 ) as $segment ) {
+			if ( self::looks_like_hash( $segment ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether a filename segment looks like a build hash: hex with letters and digits
+	 * (webpack, esbuild: 9f2d1a3b) or base64url-ish (Vite, Astro: B1Y0NK_Y, DiwrgTda, t8unKwKk).
+	 *
+	 * @param string $segment Filename segment.
+	 *
+	 * @return bool
+	 */
+	private static function looks_like_hash( string $segment ): bool {
+		$len = strlen( $segment );
+		if ( preg_match( '/^[a-f0-9]+$/i', $segment ) ) {
+			return $len >= 5 && $len <= 64 && preg_match( '/\d/', $segment ) && preg_match( '/[a-f]/i', $segment );
+		}
+		if ( $len < 8 || $len > 32 || ! preg_match( '/^[A-Za-z0-9_]+$/', $segment ) ) {
+			return false;
+		}
+		// Needs a digit and a letter: names like SemiBold, EBGaramond or IBMPlexSans look hash-like too.
+		// This misses digit-free Vite hashes (about 1 in 4, e.g. DiwrgTda); a missed fingerprint only
+		// makes the checks more lenient, a false one would produce wrong warnings.
+		return preg_match( '/\d/', $segment ) && preg_match( '/[A-Za-z]/', $segment );
 	}
 
 	/**

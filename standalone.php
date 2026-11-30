@@ -229,7 +229,7 @@ require_once __DIR__ . '/src/CacheChecker.php';
 require_once __DIR__ . '/src/Report.php';
 
 // Run analysis.
-echo "Analyzing: {$url}\n\n";
+fwrite( STDERR, "Analyzing: {$url}\n\n" ); // stderr, so --json output stays valid JSON.
 
 $checker = new CacheChecker(
 	[
@@ -252,7 +252,7 @@ if ( in_array( '--json', $argv, true ) ) {
 	echo $report->to_text() . "\n";
 }
 
-echo "\nCompleted in {$elapsed} seconds.\n";
+fwrite( STDERR, "\nCompleted in {$elapsed} seconds.\n" );
 
 // Exit code.
 $summary = $result['summary'];

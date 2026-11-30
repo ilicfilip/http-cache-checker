@@ -235,6 +235,10 @@ The worker contains JavaScript ports of the PHP classes:
 
 ## Issues Detected
 
+Each issue carries a `source`: `guide` when the rule comes from Jono Alderson's
+[HTTP caching guide](https://www.jonoalderson.com/performance/http-caching/) (checked against the
+29 Aug 2025 version), `spec` when it goes beyond the guide and rests on the HTTP/Fetch specs.
+
 ### Errors (critical)
 - `no-store` on static assets
 - `no-store` with `max-age` (conflicting)
@@ -244,21 +248,34 @@ The worker contains JavaScript ports of the PHP classes:
 - Missing `max-age` on fingerprinted assets
 
 ### Warnings
+- No `Cache-Control` and no `Expires`: caches guess (heuristic freshness)
+- `private` together with `s-maxage` (s-maxage can never apply)
+- `Set-Cookie` on a response CDNs may cache (`spec`; CDN edge cookies such as Cloudflare's `__cf_bm` are ignored)
 - Missing `immutable` on fingerprinted assets
 - Short `max-age` on fingerprinted assets
-- `Vary: User-Agent` (cache fragmentation)
-- `Vary: Cookie` (cache fragmentation)
+- `Vary: User-Agent` / `Vary: Cookie` (cache fragmentation)
 - Missing validators (ETag/Last-Modified) on HTML
 - `private` on static assets
-- Missing CORS on fonts
+- Missing CORS on a font served from another host (`spec`; same-host fonts don't need it)
 - Uncached 301 redirects
-- CDN not caching static assets
+- CDN not caching a static asset: only when a second request is still MISS/BYPASS/DYNAMIC (one MISS is a cold edge)
 
 ### Info
+- Only the legacy `Expires` sets freshness
+- Missing `Date` header
+- `no-store` on HTML (keeps the page out of the back/forward cache)
+- Short `max-age` on an unversioned static asset (the guide has no recipe for these, so it's a hint, not a warning)
 - Missing `stale-while-revalidate` on HTML
 - Missing `stale-if-error` on API
 - Missing `s-maxage` behind CDN
 - Uncached temporary redirects
+
+### What counts as fingerprinted
+
+Following the guide, a fingerprint is a content hash in the **filename** (`app.9f2d1.js`, Vite/Astro
+`about.B1Y0NK_Y.css`). Query-string versions (`?ver=`, `?v=`) don't count. Base64-style hashes need a
+digit, so names like `SemiBold` or `EBGaramond` aren't mistaken for hashes; digit-free hashes (about 1 in
+4 Vite hashes) are missed, which only makes the checks more lenient.
 
 ---
 
@@ -294,6 +311,18 @@ Issues found: 3 (Errors: 0, Warnings: 2, Info: 1)
 ---
 
 ## Testing
+
+### Rule tests (both engines)
+
+`tests/fixtures.json` holds the shared cases; both engines must pass all of them, so the PHP and
+Worker rules can't drift apart again:
+
+```bash
+php tests/run.php
+node tests/run.mjs
+```
+
+Add a case there whenever a rule changes.
 
 ### Test PHP Implementation
 ```bash
